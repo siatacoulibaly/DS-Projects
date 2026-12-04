@@ -464,7 +464,12 @@ def chat_ui(response: Response, owner_token: str | None = Cookie(default=None)):
     const notice = document.getElementById('notice');
 
     async function api(path, options = {}) {
-        const response = await fetch(path, { credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
+        let response;
+        try {
+            response = await fetch(path, { credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
+        } catch (_) {
+            throw new Error('Could not reach the cooking service. Check your connection and try again.');
+        }
         if (!response.ok) {
             const body = await response.json().catch(() => ({}));
             throw new Error(body.detail || `Request failed (${response.status})`);
@@ -526,6 +531,7 @@ def chat_ui(response: Response, owner_token: str | None = Cookie(default=None)):
             history.replaceState({}, '', `/?session_id=${encodeURIComponent(activeSessionId)}`);
         }
         await loadConversation();
+        document.getElementById('send-button').disabled = false;
     }
 
     async function loadConversation() {
@@ -536,7 +542,7 @@ def chat_ui(response: Response, owner_token: str | None = Cookie(default=None)):
             api(`/api/sessions/${activeSessionId}/inventory`)
         ]);
         for (const message of historyData.messages) renderMessage(message.role, message.content);
-        inventoryInput.value = inventoryData.items.map(item => `${item.name}${item.quantity ? ` | ${item.quantity}` : ''}`).join('\n');
+        inventoryInput.value = inventoryData.items.map(item => `${item.name}${item.quantity ? ` | ${item.quantity}` : ''}`).join('\\n');
         if (!historyData.messages.length) renderMessage('assistant', 'Hello! Tell me what ingredients you have, and I can suggest a menu or help you cook something delicious.');
     }
 
@@ -560,6 +566,7 @@ def chat_ui(response: Response, owner_token: str | None = Cookie(default=None)):
             await loadThreads();
         } catch (error) {
             renderMessage('assistant', `Sorry, that message was not saved. ${error.message}`);
+            if (!input.value) input.value = question;
         } finally {
             button.disabled = false;
             input.focus();
@@ -567,27 +574,48 @@ def chat_ui(response: Response, owner_token: str | None = Cookie(default=None)):
     }
 
     async function saveInventory() {
-        const items = inventoryInput.value.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+        if (!activeSessionId) {
+            notice.textContent = 'Your chat is not ready yet. Please try again.';
+            return;
+        }
+        const button = document.getElementById('save-inventory');
+        const items = inventoryInput.value.split('\\n').map(line => line.trim()).filter(Boolean).map(line => {
             const [name, ...quantity] = line.split('|');
             return { name: name.trim(), quantity: quantity.join('|').trim() };
         });
+        button.disabled = true;
+        notice.textContent = 'Saving ingredients…';
         try {
             await api(`/api/sessions/${activeSessionId}/inventory`, { method: 'PUT', body: JSON.stringify({ items }) });
             notice.textContent = 'Pantry saved for this chat.';
-        } catch (error) { notice.textContent = error.message; }
+        } catch (error) {
+            notice.textContent = `Could not save ingredients. ${error.message}`;
+        } finally {
+            button.disabled = false;
+        }
     }
 
     threadList.addEventListener('change', async () => {
         setActiveSession(threadList.value);
         notice.textContent = '';
-        await loadConversation();
+        try {
+            await loadConversation();
+        } catch (error) {
+            renderMessage('assistant', `Could not load this chat. ${error.message}`);
+        }
     });
-    document.getElementById('new-thread').addEventListener('click', createThread);
+    document.getElementById('new-thread').addEventListener('click', () => {
+        createThread().catch(error => { notice.textContent = `Could not create a chat. ${error.message}`; });
+    });
     document.getElementById('send-button').addEventListener('click', sendMessage);
     document.getElementById('save-inventory').addEventListener('click', saveInventory);
     document.getElementById('user-input').addEventListener('keydown', event => { if (event.key === 'Enter') sendMessage(); });
     window.addEventListener('popstate', async () => { activeSessionId = new URLSearchParams(location.search).get('session_id'); await loadThreads(); });
-    loadThreads().catch(error => { renderMessage('assistant', `Could not load your chats. ${error.message}`); });
+    document.getElementById('send-button').disabled = true;
+    loadThreads().catch(error => {
+        renderMessage('assistant', `Could not load your chats. ${error.message}`);
+        notice.textContent = 'Chat service unavailable. You can retry with “New chat”.';
+    });
 </script>
 </body>
 </html>"""
